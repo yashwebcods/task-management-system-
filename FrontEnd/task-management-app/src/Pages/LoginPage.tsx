@@ -23,12 +23,14 @@ export default function AuthPage() {
     name: "",
     email: "",
     password: "",
+    role: "user",
   });
   
   const [errors, setErrors] = useState({
     name: "",
     email: "",
     password: "",
+    role: "",
   });
   
   const [apiError, setApiError] = useState<string>("");
@@ -72,9 +74,7 @@ export default function AuthPage() {
       name: "",
       email: "",
       password: "",
-      confirmPassword: "",
-      employeeId: "",
-      department: "",
+      role: "",
     };
 
     // Name validation
@@ -100,6 +100,13 @@ export default function AuthPage() {
       newErrors.password = "Password must be at least 6 characters";
       valid = false;
     }
+
+    // Role validation
+    if (!signupData.role.trim()) {
+      newErrors.role = "Role is required";
+      valid = false;
+    }
+
     setErrors(newErrors);
     return valid;
   };
@@ -200,7 +207,7 @@ export default function AuthPage() {
       name: signupData.name.trim(),
       email: signupData.email.trim(),
       password: signupData.password.trim(),
-      role: 'user',
+      role: signupData.role,
     };
 
     const data = await authService.registerUser(signupPayload);
@@ -212,6 +219,7 @@ export default function AuthPage() {
         name: "",
         email: "",
         password: "",
+        role: "user",
       });
       
       // Switch to login
@@ -451,6 +459,28 @@ export default function AuthPage() {
                 </div>
                 {errors.password && (
                   <p className="text-red-500 text-sm pl-0 sm:pl-40">{errors.password}</p>
+                )}
+              </div>
+
+              {/* Role */}
+              <div className="flex flex-col gap-1">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                  <label className="text-lg font-semibold text-gray-700 w-full sm:w-40">
+                    Role
+                  </label>
+                  <select
+                    name="role"
+                    value={signupData.role}
+                    onChange={handleSignupChange}
+                    className="w-full border-b border-gray-400 focus:border-blue-600 outline-none py-2 bg-transparent"
+                  >
+                    <option value="user">User</option>
+                    <option value="manager">Manager</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                </div>
+                {errors.role && (
+                  <p className="text-red-500 text-sm pl-0 sm:pl-40">{errors.role}</p>
                 )}
               </div>
 

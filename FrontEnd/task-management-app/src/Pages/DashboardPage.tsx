@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 
 import {
     LayoutDashboard,
     ListTodo,
-    Calendar as CalendarIcon,
-    Users,
     PlusCircle,
     AlertCircle,
     CheckCircle,
@@ -24,7 +22,6 @@ import {
     Building,
     Tag,
     Edit,
-    User,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -34,10 +31,12 @@ import AllTasksPage from './AllTasksPage';
 import CalendarView from './CalendarView';
 import TeamPage from './TeamPage';
 import UserProfilePage from './UserProfilePage';
+import BrandsListPage from './BrandsListPage';
+import BrandDetailPage from './BrandDetailPage';
 
 import type {
+    Brand,
     CommentType,
-    NavigationItem,
     Task,
     TaskHistory,
     TaskPriority,
@@ -46,6 +45,7 @@ import type {
 } from '../Types/Types';
 import { taskService } from '../Services/Task.services';
 import { authService } from '../Services/User.Services';
+import { brandService } from '../Services/Brand.service';
 import { routepath } from '../Routes/route';
 
 interface NewTaskForm {
@@ -95,6 +95,7 @@ interface FilterState {
 
 const DashboardPage = () => {
     const navigate = useNavigate();
+    const location = useLocation();
 
     const [tasks, setTasks] = useState<Task[]>([]);
     const [selectedStatFilter, setSelectedStatFilter] = useState<string>('all');
@@ -105,19 +106,15 @@ const DashboardPage = () => {
     const [sidebarOpen, setSidebarOpen] = useState(false);
     const [showLogout, setShowLogout] = useState(false);
     const [users, setUsers] = useState<UserType[]>([]);
+    const [apiBrands, setApiBrands] = useState<Brand[]>([]);
     const [openMenuId, setOpenMenuId] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
     const [isCreatingTask, setIsCreatingTask] = useState(false);
     const [isUpdatingTask, setIsUpdatingTask] = useState(false);
-    const [currentView, setCurrentView] = useState<'dashboard' | 'all-tasks' | 'calendar' | 'team' | 'profile'>('dashboard');
+    const [currentView, setCurrentView] = useState<'dashboard' | 'all-tasks' | 'calendar' | 'team' | 'profile' | 'brands' | 'brand-detail'>('dashboard');
     const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
-
-    // User management state
-    // const [showEditUserModal, setShowEditUserModal] = useState(false);
-    // const [showAddUserModal, setShowAddUserModal] = useState(false);
-    // const [editingUser, setEditingUser] = useState<UserType | null>(null);
-    // const [newUserForm, setNewUserForm] = useState<Partial<UserType>>({ ... });
+    const [selectedBrandId, setSelectedBrandId] = useState<string | null>(null);
 
     const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
 
@@ -141,7 +138,7 @@ const DashboardPage = () => {
         dueDate: '',
         priority: 'medium',
         taskType: 'regular',
-        companyName: 'company name',
+        companyName: '',
         brand: '',
     });
 
@@ -153,7 +150,7 @@ const DashboardPage = () => {
         dueDate: '',
         priority: 'medium',
         taskType: 'regular',
-        companyName: 'company name',
+        companyName: '',
         brand: '',
         status: 'pending'
     });
@@ -187,13 +184,46 @@ const DashboardPage = () => {
         `;
     }, []);
 
-    const companyBrands = useMemo(() => ({
-        'acs': ['Chips', 'Soy', 'Saffola', 'Lays', 'Pepsi', '7Up'],
-        'md inpex': ['Inpex Pro', 'Inpex Lite', 'Inpex Max'],
-        'tech solutions': ['TechX', 'TechPro', 'TechLite'],
-        'global inc': ['Global Pro', 'Global Elite', 'Global Standard'],
-        'company name': ['Standard', 'Premium', 'Enterprise'],
+    const DEFAULT_DATA = useMemo(() => ({
+        'ACS': ['ACS Pro', 'ACS Lite', 'ACS Max', 'ACS Elite'],
+        'MD Inpex': ['MD Pro', 'MD Lite', 'MD Max', 'MD Enterprise'],
+        'Tech Solutions': ['Tech Pro', 'Tech Lite', 'Tech Max', 'Tech Premium'],
+        'Global Inc': ['Global Pro', 'Global Lite', 'Global Max', 'Global Enterprise']
     }), []);
+
+    const brands = useMemo(() => {
+        const result = [...apiBrands];
+
+        Object.entries(DEFAULT_DATA).forEach(([company, brandNames]) => {
+            brandNames.forEach(name => {
+                const exists = result.some(b =>
+                    b.name.toLowerCase() === name.toLowerCase() &&
+                    b.company.toLowerCase() === company.toLowerCase()
+                );
+
+                if (!exists) {
+                    result.push({
+                        id: `default-${company}-${name}`,
+                        name,
+                        company,
+                        status: 'active',
+                        category: 'Demo',
+                        description: `Default brand for ${company}`,
+                        collaborators: [],
+                        createdAt: new Date().toISOString(),
+                        createdBy: 'system'
+                    } as Brand);
+                }
+            });
+        });
+
+        return result;
+    }, [apiBrands, DEFAULT_DATA]);
+
+    const availableCompanies = useMemo(() => {
+        const uniqueCompanies = [...new Set(brands.map(brand => brand.company))];
+        return uniqueCompanies.filter(Boolean).sort();
+    }, [brands]);
 
     const formatDate = useCallback((dateString: string) => {
         try {
@@ -207,6 +237,60 @@ const DashboardPage = () => {
             return 'Invalid Date';
         }
     }, []);
+
+    const isMongoObjectId = useCallback((value: unknown) => {
+        if (typeof value !== 'string') return false;
+        return /^[a-f\d]{24}$/i.test(value);
+    }, []);
+
+    const navigateTo = (page: string) => {
+        const viewMap: Record<string, 'dashboard' | 'all-tasks' | 'calendar' | 'team' | 'profile' | 'brands' | 'brand-detail'> = {
+            'dashboard': 'dashboard',
+            'tasks': 'all-tasks',
+            'all-tasks': 'all-tasks',
+            'calendar': 'calendar',
+            'team': 'team',
+            'profile': 'profile',
+            'brands': 'brands',
+            'brand-detail': 'brand-detail'
+        };
+
+        const targetView = viewMap[page];
+        if (targetView) {
+            setCurrentView(targetView);
+        }
+    };
+
+    useEffect(() => {
+        const path = (location.pathname || '').toLowerCase();
+        if (path === routepath.tasks) {
+            setCurrentView('all-tasks');
+            return;
+        }
+        if (path === routepath.calendar) {
+            setCurrentView('calendar');
+            return;
+        }
+        if (path === routepath.team) {
+            setCurrentView('team');
+            return;
+        }
+        if (path === routepath.profile) {
+            setCurrentView('profile');
+            return;
+        }
+        if (path === routepath.brands) {
+            setCurrentView('brands');
+            return;
+        }
+        if (path.startsWith('/brands/')) {
+            setCurrentView('brand-detail');
+            return;
+        }
+        if (path === routepath.dashboard || path === '/') {
+            setCurrentView('dashboard');
+        }
+    }, [location.pathname]);
 
     const isOverdue = useCallback((dueDate: string, status: string) => {
         if (status === 'completed') return false;
@@ -254,7 +338,6 @@ const DashboardPage = () => {
         [currentUser],
     );
 
-    // User Management Functions
     const handleUpdateUser = useCallback(async (userId: string, updatedData: Partial<UserType>) => {
         if (currentUser?.role !== 'admin') {
             throw new Error('Only administrators can edit users');
@@ -317,7 +400,6 @@ const DashboardPage = () => {
 
         try {
             const response = await authService.deleteUser(userId);
-            // authService.deleteUser returns a response object, check for success
             const isSuccess = response && (response.success === true || !response.error);
 
             if (isSuccess) {
@@ -372,13 +454,22 @@ const DashboardPage = () => {
 
     const getAvailableBrands = useCallback(() => {
         const company = newTask.companyName;
-        return companyBrands[company as keyof typeof companyBrands] || [];
-    }, [newTask.companyName, companyBrands]);
+        if (!company) return [];
+
+        return brands
+            .filter(brand => brand.company.toLowerCase() === company.toLowerCase())
+            .map(brand => brand.name)
+            .sort();
+    }, [newTask.companyName, brands]);
 
     const getEditFormAvailableBrands = useCallback(() => {
         const company = editFormData.companyName;
-        return companyBrands[company as keyof typeof companyBrands] || [];
-    }, [editFormData.companyName, companyBrands]);
+        if (!company) return [];
+
+        return brands
+            .filter(brand => brand.company.toLowerCase() === company.toLowerCase())
+            .map(brand => brand.name);
+    }, [editFormData.companyName, brands]);
 
     const handleSaveComment = useCallback(async (taskId: string, comment: string): Promise<CommentType> => {
         try {
@@ -751,48 +842,6 @@ const DashboardPage = () => {
 
     const displayTasks = useMemo(() => getFilteredTasksByStat(), [getFilteredTasksByStat]);
 
-    const navigation: NavigationItem[] = useMemo(
-        () => [
-            {
-                name: 'Dashboard',
-                icon: LayoutDashboard,
-                current: currentView === 'dashboard',
-                onClick: () => setCurrentView('dashboard'),
-                badge: 0,
-            },
-            {
-                name: 'Tasks',
-                icon: ListTodo,
-                current: currentView === 'all-tasks',
-                onClick: () => setCurrentView('all-tasks'),
-                badge: tasks.filter((t) => t.status !== 'completed').length,
-            },
-            {
-                name: 'Calendar',
-                icon: CalendarIcon,
-                current: currentView === 'calendar',
-                onClick: () => setCurrentView('calendar'),
-                badge: 0,
-            },
-            {
-                name: 'Team',
-                icon: Users,
-                current: currentView === 'team',
-                onClick: () => setCurrentView('team'),
-                badge: users.length,
-                showForRoles: ['admin', 'manager'],
-            },
-            {
-                name: 'Profile',
-                icon: User,
-                current: currentView === 'profile',
-                onClick: () => setCurrentView('profile'),
-                badge: 0,
-            },
-        ],
-        [currentView, tasks, users],
-    );
-
     const stats: StatMeta[] = useMemo(() => {
         const userTasks = tasks.filter(task => {
             if (currentUser.role === 'admin') return true;
@@ -993,6 +1042,16 @@ const DashboardPage = () => {
             }
         }
 
+        // Company validation
+        if (!newTask.companyName || newTask.companyName.trim() === '') {
+            errors.companyName = 'Company is required';
+        }
+
+        // Brand validation
+        if (!newTask.brand || newTask.brand.trim() === '') {
+            errors.brand = 'Brand is required';
+        }
+
         setFormErrors(errors);
         return Object.keys(errors).length === 0;
     }, [newTask]);
@@ -1077,6 +1136,17 @@ const DashboardPage = () => {
         }
     }, []);
 
+    const fetchBrands = useCallback(async () => {
+        try {
+            const response = await brandService.getBrands();
+            if (response && response.data) {
+                setApiBrands(response.data);
+            }
+        } catch (error) {
+            console.error('Failed to fetch brands:', error);
+        }
+    }, []);
+
     const fetchCurrentUser = useCallback(async () => {
         try {
             const token = localStorage.getItem('token');
@@ -1101,12 +1171,13 @@ const DashboardPage = () => {
         fetchCurrentUser();
         fetchTasks();
         fetchUsers();
+        fetchBrands();
 
         const savedSidebarState = localStorage.getItem('sidebarCollapsed');
         if (savedSidebarState) {
             setIsSidebarCollapsed(JSON.parse(savedSidebarState));
         }
-    }, [fetchCurrentUser, fetchTasks, fetchUsers]);
+    }, [fetchCurrentUser, fetchTasks, fetchUsers, fetchBrands]);
 
     const getAssignedToValue = (assignedTo: any): string => {
         if (!assignedTo) return '';
@@ -1133,7 +1204,7 @@ const DashboardPage = () => {
             dueDate: dueDate,
             priority: task.priority || 'medium',
             taskType: task.taskType || 'regular',
-            companyName: task.companyName || 'company name',
+            companyName: task.companyName || '',
             brand: task.brand || '',
             status: task.status || 'pending'
         });
@@ -1148,15 +1219,26 @@ const DashboardPage = () => {
 
         setIsCreatingTask(true);
         try {
+            // Find the brand object to get the real brandId if it exists
+            const selectedBrandObj = brands.find(b =>
+                b.name === newTask.brand && (b.company === newTask.companyName || (b as any).companyName === newTask.companyName)
+            );
+
+            const resolvedBrandId = (() => {
+                const candidate = (selectedBrandObj as any)?.id || (selectedBrandObj as any)?._id;
+                return isMongoObjectId(candidate) ? candidate : null;
+            })();
+
             const taskData = {
                 title: newTask.title,
                 description: newTask.description,
                 assignedTo: newTask.assignedTo,
                 dueDate: newTask.dueDate,
-                priority: newTask.priority,
+                priority: newTask.priority === 'urgent' ? 'high' : newTask.priority,
                 taskType: newTask.taskType,
                 companyName: newTask.companyName,
                 brand: newTask.brand,
+                brandId: resolvedBrandId,
                 status: 'pending' as TaskStatus,
                 assignedBy: currentUser.email,
                 assignedToUser: users.find(u => u.email === newTask.assignedTo),
@@ -1173,7 +1255,7 @@ const DashboardPage = () => {
                     dueDate: '',
                     priority: 'medium',
                     taskType: 'regular',
-                    companyName: 'company name',
+                    companyName: '',
                     brand: '',
                 });
                 toast.success('Task created successfully!');
@@ -1186,7 +1268,7 @@ const DashboardPage = () => {
         } finally {
             setIsCreatingTask(false);
         }
-    }, [newTask, currentUser, users, validateForm]);
+    }, [brands, newTask, currentUser, users, validateForm, isMongoObjectId]);
 
     const trackFieldChange = useCallback((originalTask: Task, updatedData: any): string[] => {
         const changes: string[] = [];
@@ -1249,15 +1331,26 @@ const DashboardPage = () => {
 
         setIsUpdatingTask(true);
         try {
+            // Find the brand object to get the real brandId if it exists
+            const selectedBrandObj = brands.find(b =>
+                b.name === editFormData.brand && (b.company === editFormData.companyName || (b as any).companyName === editFormData.companyName)
+            );
+
+            const resolvedBrandId = (() => {
+                const candidate = (selectedBrandObj as any)?.id || (selectedBrandObj as any)?._id;
+                return isMongoObjectId(candidate) ? candidate : null;
+            })();
+
             const updateData = {
                 title: editFormData.title,
                 description: editFormData.description,
                 assignedTo: editFormData.assignedTo,
                 dueDate: editFormData.dueDate,
-                priority: editFormData.priority,
+                priority: editFormData.priority === 'urgent' ? 'high' : editFormData.priority,
                 taskType: editFormData.taskType,
                 companyName: editFormData.companyName,
                 brand: editFormData.brand,
+                brandId: resolvedBrandId,
                 status: editFormData.status,
                 assignedBy: editingTask.assignedBy,
                 assignedToUser: users.find(u => u.email === editFormData.assignedTo),
@@ -1311,7 +1404,7 @@ const DashboardPage = () => {
                     dueDate: '',
                     priority: 'medium',
                     taskType: 'regular',
-                    companyName: 'company name',
+                    companyName: '',
                     brand: '',
                     status: 'pending'
                 });
@@ -1326,7 +1419,7 @@ const DashboardPage = () => {
         } finally {
             setIsUpdatingTask(false);
         }
-    }, [editFormData, editingTask, currentUser, users, validateEditForm, handleAddTaskHistory]);
+    }, [brands, editFormData, editingTask, currentUser, users, validateEditForm, handleAddTaskHistory, isMongoObjectId]);
 
     const handleBulkCreateTasks = useCallback(
         async (payloads: any[]): Promise<{ created: Task[]; failures: { index: number; rowNumber: number; title: string; reason: string }[] }> => {
@@ -1342,7 +1435,7 @@ const DashboardPage = () => {
                         description: payload.description || '',
                         assignedTo: payload.assignedTo,
                         dueDate: payload.dueDate,
-                        priority: payload.priority,
+                        priority: payload.priority === 'urgent' ? 'high' : payload.priority,
                         taskType: payload.taskType || 'regular',
                         companyName: payload.companyName || 'company name',
                         brand: payload.brand || '',
@@ -1518,43 +1611,6 @@ const DashboardPage = () => {
         }
     }, [tasks, canEditDeleteTask, updateTaskInState]);
 
-    const handleUpdateProfile = useCallback(async (updatedData: Partial<UserType>) => {
-        try {
-            const loadingToast = toast.loading('Updating profile...');
-
-            const updatedUser = {
-                ...currentUser,
-                ...updatedData,
-                updatedAt: new Date().toISOString()
-            };
-
-            if (authService.updateUser) {
-                const response = await authService.updateUser(currentUser.id, updatedUser);
-
-                toast.dismiss(loadingToast);
-
-                if (response.success) {
-                    setCurrentUser(updatedUser);
-                    localStorage.setItem('currentUser', JSON.stringify(updatedUser));
-                    toast.success('Profile updated successfully');
-                } else {
-                    toast.error(response.message || 'Failed to update profile');
-                }
-            } else {
-                await new Promise(resolve => setTimeout(resolve, 1000));
-
-                setCurrentUser(updatedUser);
-                localStorage.setItem('currentUser', JSON.stringify(updatedUser));
-
-                toast.dismiss(loadingToast);
-                toast.success('Profile updated successfully (demo)');
-            }
-        } catch (error) {
-            console.error('Error updating profile:', error);
-            toast.error('Failed to update profile');
-        }
-    }, [currentUser]);
-
     if (loading) {
         return (
             <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 flex">
@@ -1701,7 +1757,7 @@ const DashboardPage = () => {
             <Sidebar
                 sidebarOpen={sidebarOpen}
                 setSidebarOpen={setSidebarOpen}
-                navigation={navigation}
+                navigateTo={navigateTo}
                 currentUser={currentUser}
                 handleLogout={() => {
                     localStorage.removeItem('token');
@@ -1710,6 +1766,7 @@ const DashboardPage = () => {
                 }}
                 isCollapsed={isSidebarCollapsed}
                 setIsCollapsed={setIsSidebarCollapsed}
+                currentView={currentView}
             />
 
             <div className={mainContentClasses}>
@@ -1897,10 +1954,11 @@ const DashboardPage = () => {
                                                         className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                                                     >
                                                         <option value="all">All Companies</option>
-                                                        <option value="acs">ACS</option>
-                                                        <option value="md inpex">MD Inpex</option>
-                                                        <option value="tech solutions">Tech Solutions</option>
-                                                        <option value="global inc">Global Inc</option>
+                                                        {availableCompanies.map(company => (
+                                                            <option key={company} value={company.toLowerCase()}>
+                                                                {company}
+                                                            </option>
+                                                        ))}
                                                     </select>
                                                 </div>
 
@@ -1914,18 +1972,11 @@ const DashboardPage = () => {
                                                         className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                                                     >
                                                         <option value="all">All Brands</option>
-                                                        <option value="chips">Chips</option>
-                                                        <option value="soy">Soy</option>
-                                                        <option value="saffola">Saffola</option>
-                                                        <option value="lays">Lays</option>
-                                                        <option value="pepsi">Pepsi</option>
-                                                        <option value="7up">7Up</option>
-                                                        <option value="inpex pro">Inpex Pro</option>
-                                                        <option value="inpex lite">Inpex Lite</option>
-                                                        <option value="inpex max">Inpex Max</option>
-                                                        <option value="techx">TechX</option>
-                                                        <option value="techpro">TechPro</option>
-                                                        <option value="techlite">TechLite</option>
+                                                        {brands.map(brand => (
+                                                            <option key={brand.id} value={brand.name.toLowerCase()}>
+                                                                {brand.name}
+                                                            </option>
+                                                        ))}
                                                     </select>
                                                 </div>
                                             </div>
@@ -2430,6 +2481,7 @@ const DashboardPage = () => {
                                     onFetchTaskHistory={handleFetchTaskHistory}
                                     onBulkCreateTasks={handleBulkCreateTasks}
                                     isSidebarCollapsed={isSidebarCollapsed}
+                                    brands={apiBrands}
                                 />
                             ) : currentView === 'calendar' ? (
                                 <CalendarView
@@ -2484,11 +2536,24 @@ const DashboardPage = () => {
                             ) : currentView === 'profile' ? (
                                 <UserProfilePage
                                     user={currentUser}
-                                    tasks={tasks}
-                                    onUpdateProfile={handleUpdateProfile}
                                     formatDate={formatDate}
-                                    isOverdue={isOverdue}
+                                />
+                            ) : currentView === 'brands' ? (
+                                <BrandsListPage
                                     isSidebarCollapsed={isSidebarCollapsed}
+                                    onSelectBrand={(brandId) => {
+                                        setSelectedBrandId(brandId);
+                                        setCurrentView('brand-detail');
+                                    }}
+                                />
+                            ) : currentView === 'brand-detail' ? (
+                                <BrandDetailPage
+                                    brandId={selectedBrandId || ''}
+                                    brands={apiBrands}
+                                    currentUser={currentUser}
+                                    isSidebarCollapsed={isSidebarCollapsed}
+                                    onBack={() => setCurrentView('brands')}
+                                    tasks={tasks}
                                 />
                             ) : null}
                         </div>
@@ -2646,52 +2711,170 @@ const DashboardPage = () => {
                                     </div>
 
                                     <div>
-                                        <label className="block text-sm font-medium text-gray-900 mb-2">
-                                            Company
-                                        </label>
-                                        <div className="grid grid-cols-3 gap-2">
-                                            {['ACS', 'MD Inpex', 'Tech Solutions', 'Global Inc', 'Company'].map((company) => (
-                                                <button
-                                                    key={company}
-                                                    type="button"
-                                                    onClick={() => handleInputChange('companyName', company.toLowerCase())}
-                                                    className={`py-2.5 text-xs font-medium rounded-lg border ${newTask.companyName === company.toLowerCase()
-                                                        ? company === 'ACS'
-                                                            ? 'bg-purple-100 text-purple-700 border-purple-300'
-                                                            : company === 'MD Inpex'
-                                                                ? 'bg-indigo-100 text-indigo-700 border-indigo-300'
-                                                                : company === 'Tech Solutions'
-                                                                    ? 'bg-cyan-100 text-cyan-700 border-cyan-300'
-                                                                    : 'bg-gray-100 text-gray-700 border-gray-300'
-                                                        : 'bg-gray-50 text-gray-600 border-gray-200'
-                                                        }`}
-                                                >
-                                                    {company}
-                                                </button>
-                                            ))}
+                                        <div className="flex items-center justify-between mb-2">
+                                            <label className="block text-sm font-medium text-gray-900">
+                                                Company *
+                                            </label>
+                                            <button
+                                                type="button"
+                                                onClick={async () => {
+                                                    const newCompanyName = prompt('Enter new company name:');
+                                                    if (newCompanyName && newCompanyName.trim()) {
+                                                        const company = newCompanyName.trim();
+
+                                                        if (!availableCompanies.includes(company)) {
+                                                            try {
+                                                                const res = await brandService.createBrand({
+                                                                    name: `${company} Standard`,
+                                                                    company: company,
+                                                                    description: `Default brand for ${company}`,
+                                                                    status: 'active',
+                                                                });
+
+                                                                if (res.success && res.data) {
+                                                                    setApiBrands(prev => [...prev, res.data]);
+                                                                    handleInputChange('companyName', company);
+                                                                    handleInputChange('brand', res.data.name);
+                                                                    toast.success('Company added successfully!');
+                                                                }
+                                                            } catch (err) {
+                                                                console.error('Error creating company:', err);
+                                                                toast.error('Failed to create company');
+                                                            }
+                                                        } else {
+                                                            toast.error('Company already exists');
+                                                        }
+                                                    }
+                                                }}
+                                                className="text-xs text-blue-600 hover:text-blue-800 font-medium flex items-center gap-1"
+                                            >
+                                                <PlusCircle className="h-3 w-3" />
+                                                Add New Company
+                                            </button>
                                         </div>
+
+                                        <select
+                                            value={newTask.companyName}
+                                            onChange={e => handleInputChange('companyName', e.target.value)}
+                                            className={`w-full px-4 py-3 text-sm border rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 ${formErrors.companyName ? 'border-red-500' : 'border-gray-300'
+                                                }`}
+                                        >
+                                            <option value="">Select a company</option>
+                                            {availableCompanies.map(company => (
+                                                <option key={company} value={company}>
+                                                    {company}
+                                                </option>
+                                            ))}
+                                        </select>
+
+                                        {availableCompanies.length === 0 ? (
+                                            <div className="mt-2 p-2 bg-yellow-50 border border-yellow-200 rounded-lg">
+                                                <p className="text-xs text-yellow-700">
+                                                    No companies available. Add a company to get started.
+                                                </p>
+                                            </div>
+                                        ) : (
+                                            <p className="mt-1 text-xs text-gray-500">
+                                                {availableCompanies.length} companies available
+                                            </p>
+                                        )}
+
+                                        {formErrors.companyName && (
+                                            <p className="mt-1 text-sm text-red-600">{formErrors.companyName}</p>
+                                        )}
                                     </div>
 
                                     <div>
-                                        <label className="block text-sm font-medium text-gray-900 mb-2">
-                                            Brand
-                                        </label>
+                                        <div className="flex items-center justify-between mb-2">
+                                            <label className="block text-sm font-medium text-gray-900">
+                                                Brand *
+                                            </label>
+                                            <button
+                                                type="button"
+                                                onClick={async () => {
+                                                    if (!newTask.companyName) {
+                                                        toast.error('Please select a company first');
+                                                        return;
+                                                    }
+
+                                                    const newBrandName = prompt(`Enter new brand name for ${newTask.companyName}:`);
+                                                    if (newBrandName && newBrandName.trim()) {
+                                                        const brandName = newBrandName.trim();
+
+                                                        // Check if brand already exists
+                                                        const existingBrands = getAvailableBrands();
+                                                        if (existingBrands.includes(brandName)) {
+                                                            toast.error('Brand already exists for this company');
+                                                            return;
+                                                        }
+
+                                                        try {
+                                                            const res = await brandService.createBrand({
+                                                                name: brandName,
+                                                                company: newTask.companyName,
+                                                                description: '',
+                                                                status: 'active',
+                                                            });
+
+                                                            if (res.success && res.data) {
+                                                                setApiBrands(prev => [...prev, res.data]);
+                                                                handleInputChange('brand', brandName);
+                                                                toast.success('Brand added successfully!');
+                                                            }
+                                                        } catch (err) {
+                                                            console.error('Error creating brand:', err);
+                                                            toast.error('Failed to create brand');
+                                                        }
+                                                    }
+                                                }}
+                                                className="text-xs text-blue-600 hover:text-blue-800 font-medium flex items-center gap-1"
+                                                disabled={!newTask.companyName}
+                                            >
+                                                <PlusCircle className="h-3 w-3" />
+                                                Add New Brand
+                                            </button>
+                                        </div>
+
                                         <select
-                                            className="w-full px-4 py-3 text-sm border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
                                             value={newTask.brand}
                                             onChange={e => handleInputChange('brand', e.target.value)}
+                                            className={`w-full px-4 py-3 text-sm border rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 ${formErrors.brand ? 'border-red-500' : 'border-gray-300'
+                                                }`}
                                             disabled={!newTask.companyName}
                                         >
                                             <option value="">Select a brand</option>
                                             {getAvailableBrands().map((brand) => (
-                                                <option key={brand} value={brand.toLowerCase()}>
+                                                <option key={brand} value={brand}>
                                                     {brand}
                                                 </option>
                                             ))}
                                         </select>
-                                        <p className="mt-1 text-xs text-gray-500">
-                                            Select a company first to see available brands
-                                        </p>
+
+                                        {newTask.companyName && (
+                                            <div className="mt-2">
+                                                {getAvailableBrands().length === 0 ? (
+                                                    <div className="p-2 bg-yellow-50 border border-yellow-200 rounded-lg">
+                                                        <p className="text-xs text-yellow-700">
+                                                            No brands found for {newTask.companyName}. Add a brand to continue.
+                                                        </p>
+                                                    </div>
+                                                ) : (
+                                                    <p className="text-xs text-gray-500">
+                                                        {getAvailableBrands().length} brands available for {newTask.companyName}
+                                                    </p>
+                                                )}
+                                            </div>
+                                        )}
+
+                                        {!newTask.companyName && (
+                                            <p className="mt-1 text-xs text-gray-500">
+                                                Select a company first to see available brands
+                                            </p>
+                                        )}
+
+                                        {formErrors.brand && (
+                                            <p className="mt-1 text-sm text-red-600">{formErrors.brand}</p>
+                                        )}
                                     </div>
                                 </div>
                             </div>
@@ -2900,27 +3083,18 @@ const DashboardPage = () => {
                                         <label className="block text-sm font-medium text-gray-900 mb-2">
                                             Company
                                         </label>
-                                        <div className="grid grid-cols-3 gap-2">
-                                            {['ACS', 'MD Inpex', 'Tech Solutions', 'Global Inc', 'Company'].map((company) => (
-                                                <button
-                                                    key={company}
-                                                    type="button"
-                                                    onClick={() => handleEditInputChange('companyName', company.toLowerCase())}
-                                                    className={`py-2.5 text-xs font-medium rounded-lg border ${editFormData.companyName === company.toLowerCase()
-                                                        ? company === 'ACS'
-                                                            ? 'bg-purple-100 text-purple-700 border-purple-300'
-                                                            : company === 'MD Inpex'
-                                                                ? 'bg-indigo-100 text-indigo-700 border-indigo-300'
-                                                                : company === 'Tech Solutions'
-                                                                    ? 'bg-cyan-100 text-cyan-700 border-cyan-300'
-                                                                    : 'bg-gray-100 text-gray-700 border-gray-300'
-                                                        : 'bg-gray-50 text-gray-600 border-gray-200'
-                                                        }`}
-                                                >
+                                        <select
+                                            value={editFormData.companyName}
+                                            onChange={e => handleEditInputChange('companyName', e.target.value)}
+                                            className="w-full px-4 py-3 text-sm border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                        >
+                                            <option value="">Select a company</option>
+                                            {availableCompanies.map(company => (
+                                                <option key={company} value={company}>
                                                     {company}
-                                                </button>
+                                                </option>
                                             ))}
-                                        </div>
+                                        </select>
                                     </div>
 
                                     <div>
@@ -2935,14 +3109,16 @@ const DashboardPage = () => {
                                         >
                                             <option value="">Select a brand</option>
                                             {getEditFormAvailableBrands().map((brand) => (
-                                                <option key={brand} value={brand.toLowerCase()}>
+                                                <option key={brand} value={brand}>
                                                     {brand}
                                                 </option>
                                             ))}
                                         </select>
-                                        <p className="mt-1 text-xs text-gray-500">
-                                            Select a company first to see available brands
-                                        </p>
+                                        {!editFormData.companyName && (
+                                            <p className="mt-1 text-xs text-gray-500">
+                                                Select a company first to see available brands
+                                            </p>
+                                        )}
                                     </div>
                                 </div>
                             </div>
@@ -2983,8 +3159,6 @@ const DashboardPage = () => {
                     </div>
                 </div>
             )}
-
-
         </div>
     );
 };

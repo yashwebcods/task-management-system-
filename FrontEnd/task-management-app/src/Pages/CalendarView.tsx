@@ -5,31 +5,31 @@ import { ChevronLeft, ChevronRight, MoreVertical, CheckCircle, XCircle, RefreshC
 import type { Task, TaskStatus, UserType } from '../Types/Types';
 
 interface CalendarViewProps {
-  tasks: Task[];
-  currentUser: UserType;
-  handleToggleTaskStatus: (taskId: string, currentStatus: TaskStatus) => Promise<void>;
-  handleDeleteTask: (taskId: string) => Promise<void>;
-  handleUpdateTask: (taskId: string, updatedData: Partial<Task>) => Promise<void>;
-  canEditDeleteTask: (task: Task) => boolean;
-  canMarkTaskDone: (task: Task) => boolean;
-  getAssignedUserInfo: (task: Task) => { name: string; email: string };
-  formatDate: (dateString: string) => string;
-  isOverdue: (dueDate: string, status: string) => boolean;
+  tasks?: Task[];
+  currentUser?: UserType;
+  handleToggleTaskStatus?: (taskId: string, currentStatus: TaskStatus) => Promise<void>;
+  handleDeleteTask?: (taskId: string) => Promise<void>;
+  handleUpdateTask?: (taskId: string, updatedData: Partial<Task>) => Promise<void>;
+  canEditDeleteTask?: (task: Task) => boolean;
+  canMarkTaskDone?: (task: Task) => boolean;
+  getAssignedUserInfo?: (task: Task) => { name: string; email: string };
+  formatDate?: (dateString: string) => string;
+  isOverdue?: (dueDate: string, status: string) => boolean;
   // Optional sidebar collapsed state from DashboardPage
   isSidebarCollapsed?: boolean;
 }
 
 const CalendarView: React.FC<CalendarViewProps> = ({
-  tasks,
-  currentUser,
+  tasks = [],
+  currentUser = {} as UserType,
   handleToggleTaskStatus,
   handleDeleteTask,
   handleUpdateTask,
-  canEditDeleteTask,
-  canMarkTaskDone,
-  getAssignedUserInfo,
-  formatDate,
-  isOverdue
+  canEditDeleteTask = () => false,
+  canMarkTaskDone = () => false,
+  getAssignedUserInfo = () => ({ name: 'Unknown', email: '' }),
+  formatDate = (d) => d,
+  isOverdue = () => false
 }) => {
   const [currentMonth, setCurrentMonth] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState<Date | null>(new Date());
@@ -41,8 +41,8 @@ const CalendarView: React.FC<CalendarViewProps> = ({
   const [loadingGoogleEvents, setLoadingGoogleEvents] = useState(false);
   const [googleError, setGoogleError] = useState<string | null>(null);
 
-  const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined;
-  const googleApiKey = import.meta.env.VITE_GOOGLE_API_KEY as string | undefined;
+  const googleClientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim();
+  const googleApiKey = (import.meta.env.VITE_GOOGLE_API_KEY as string | undefined)?.trim();
 
   const convertEventToTask = useCallback(
     (event: any): Task => {
@@ -117,48 +117,145 @@ const CalendarView: React.FC<CalendarViewProps> = ({
         })
         .then(() => {
           if (!isMounted) return;
+
+          const auth = gapi.auth2.getAuthInstance();
+          if (!auth) {
+            setGoogleAuthReady(false);
+            setIsGoogleSignedIn(false);
+            setGoogleError('Google Auth could not be initialized. Check OAuth settings (Authorized JavaScript origins) and that third-party cookies are allowed.');
+            return;
+          }
+
           setGoogleAuthReady(true);
           setGoogleError(null);
-          const auth = gapi.auth2.getAuthInstance();
+
           const handleSignInChange = (signedIn: boolean) => {
             if (!isMounted) return;
             setIsGoogleSignedIn(signedIn);
+            if (!signedIn) {
+              setGoogleEvents([]);
+              setGoogleEventLinks({});
+            }
           };
 
-          handleSignInChange(auth.isSignedIn.get());
+          const isSignedIn = auth.isSignedIn.get();
+          handleSignInChange(isSignedIn);
           auth.isSignedIn.listen(handleSignInChange);
         })
-        .catch((error : any) => {
-            console.error('Error initializing Google API client', error);
-            if (isMounted) {
-              setGoogleAuthReady(false);
-              setGoogleError('Unable to initialize Google Calendar sync. Check console for details.');
-            } 
-          });
+        .catch((error: any) => {
+          console.error('Error initializing Google API client', error);
+          if (!isMounted) return;
+
+          setGoogleAuthReady(false);
+          setIsGoogleSignedIn(false);
+
+          const rawCode = error?.error || error?.details || error?.error?.message || error?.message;
+          let errorMessage = rawCode || 'Unknown error occurred';
+
+          // Common Google auth2 failure when origin/redirect is not allowed or cookies are blocked
+          if (error?.error === 'idpiframe_initialization_failed') {
+            errorMessage = 'idpiframe_initialization_failed. Fix: add your app URL to Google Cloud Console -> OAuth Client -> Authorized JavaScript origins (e.g. http://localhost:5173). Also allow third-party cookies (or try non-incognito).';
+          }
+
+          setGoogleError(`Google Calendar initialization failed: ${errorMessage}`);
+        });
     };
 
     setGoogleError(null);
-    gapi.load('client:auth2', initClient);
+    gapi.load('client:auth2', {
+      callback: initClient,
+      onerror: () => {
+        if (isMounted) {
+          setGoogleError('Failed to load Google API libraries. Please check your internet connection.');
+          setGoogleAuthReady(false);
+        }
+      },
+      timeout: 10000,
+      ontimeout: () => {
+        if (isMounted) {
+          setGoogleError('Google API loading timed out. Please refresh the page.');
+          setGoogleAuthReady(false);
+        }
+      }
+    });
 
     return () => {
       isMounted = false;
     };
   }, [googleApiKey, googleClientId]);
 
-  const handleGoogleSignIn = useCallback(() => {
-    if (!googleAuthReady) return;
-    const authInstance = gapi.auth2.getAuthInstance();
-    authInstance.signIn();
+  const handleGoogleSignIn = useCallback(async () => {
+    if (!googleAuthReady) {
+      setGoogleError('Google Calendar is not ready yet. Please wait...');
+      return;
+    }
+    try {
+      const authInstance = gapi.auth2.getAuthInstance();
+      if (!authInstance) {
+        setGoogleError('Google Auth instance not found. Please refresh the page.');
+        return;
+      }
+      await authInstance.signIn({
+        prompt: 'select_account'
+      });
+    } catch (error: any) {
+      console.error('Google sign in error:', error);
+
+      const errorCode = error?.error || error?.details || error?.message || 'Failed to sign in with Google';
+      const lower = String(errorCode).toLowerCase();
+
+      if (lower.includes('redirect_uri_mismatch')) {
+        setGoogleError(
+          'Sign in failed: redirect_uri_mismatch. Fix in Google Cloud Console -> Credentials -> OAuth Client (Web): add your app URL under Authorized JavaScript origins and Authorized redirect URIs (e.g. http://localhost:5173).'
+        );
+        return;
+      }
+
+      if (errorCode === 'popup_closed_by_user') {
+        setGoogleError(
+          'Sign in cancelled (popup closed). If you saw “redirect_uri_mismatch” in the popup, fix OAuth origins/redirect URIs in Google Cloud Console. Also ensure the browser is not blocking popups.'
+        );
+        return;
+      }
+
+      // gapi auth2 sometimes returns a structured token error
+      if (error?.type === 'tokenFailed' || lower.includes('tokenfailed') || lower.includes('server_error')) {
+        const debug = {
+          type: error?.type,
+          error: error?.error,
+          details: error?.details,
+          message: error?.message,
+          idpId: error?.idpId
+        };
+
+        setGoogleError(
+          `Sign in failed: tokenFailed/server_error. Common fixes: (1) In Google Cloud -> Credentials -> API key restrictions: allow http://localhost:5173/* and http://127.0.0.1:5173/* (or temporarily remove restrictions). (2) Ensure OAuth consent screen is External + Testing and your Gmail is added as Test user. (3) Allow third-party cookies / disable adblock. Details: ${JSON.stringify(debug)}`
+        );
+        return;
+      }
+
+      setGoogleError(`Sign in failed: ${String(errorCode)}`);
+    }
   }, [googleAuthReady]);
 
-  const handleGoogleSignOut = useCallback(() => {
+  const handleGoogleSignOut = useCallback(async () => {
     if (!googleAuthReady) return;
-    const authInstance = gapi.auth2.getAuthInstance();
-    authInstance.signOut();
+    try {
+      const authInstance = gapi.auth2.getAuthInstance();
+      if (authInstance) {
+        await authInstance.signOut();
+        setGoogleEvents([]);
+        setGoogleEventLinks({});
+      }
+    } catch (error: any) {
+      console.error('Google sign out error:', error);
+      setGoogleError('Failed to sign out from Google Calendar');
+    }
   }, [googleAuthReady]);
 
   const fetchGoogleEvents = useCallback(async () => {
     if (!googleAuthReady || !isGoogleSignedIn) {
+      setGoogleError('Please connect to Google Calendar first');
       return;
     }
 
@@ -166,6 +263,14 @@ const CalendarView: React.FC<CalendarViewProps> = ({
     setGoogleError(null);
 
     try {
+      // Verify token is still valid
+      const authInstance = gapi.auth2.getAuthInstance();
+      if (!authInstance.isSignedIn.get()) {
+        setIsGoogleSignedIn(false);
+        setGoogleError('Google Calendar session expired. Please reconnect.');
+        return;
+      }
+
       const startOfMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), 1);
       const endOfMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 0, 23, 59, 59, 999);
 
@@ -191,9 +296,24 @@ const CalendarView: React.FC<CalendarViewProps> = ({
 
       setGoogleEvents(mappedTasks);
       setGoogleEventLinks(linkMap);
-    } catch (error) {
+      setGoogleError(null);
+    } catch (error: any) {
       console.error('Error loading Google Calendar events', error);
-      setGoogleError('Unable to load Google Calendar events right now.');
+      // Handle specific error cases
+      if (error.status === 401 || error.code === 401) {
+        setIsGoogleSignedIn(false);
+        setGoogleError('Google Calendar authorization expired. Please reconnect.');
+      } else if (error.status === 403) {
+        setGoogleError('Access denied to Google Calendar. Please check permissions.');
+      } else if (error.status === 429) {
+        setGoogleError('Too many requests to Google Calendar. Please try again later.');
+      } else {
+        const errorMessage = error?.result?.error?.message || error?.message || 'Failed to load Google Calendar events';
+        setGoogleError(`Calendar sync error: ${errorMessage}`);
+      }
+      // Clear events on error
+      setGoogleEvents([]);
+      setGoogleEventLinks({});
     } finally {
       setLoadingGoogleEvents(false);
     }
@@ -310,7 +430,7 @@ const CalendarView: React.FC<CalendarViewProps> = ({
   // Handle edit task
   const handleEditTask = (task: Task) => {
     if (task.type === 'google-event') return;
-    handleUpdateTask(task.id, task);
+    handleUpdateTask?.(task.id, task);
   };
 
   // Handle delete task with confirmation
@@ -319,7 +439,7 @@ const CalendarView: React.FC<CalendarViewProps> = ({
       return;
     }
     if (window.confirm('Are you sure you want to delete this task?')) {
-      await handleDeleteTask(taskId);
+      await handleDeleteTask?.(taskId);
     }
   };
 
@@ -329,7 +449,7 @@ const CalendarView: React.FC<CalendarViewProps> = ({
       return;
     }
 
-    await handleToggleTaskStatus(task.id, task.status as TaskStatus);
+    await handleToggleTaskStatus?.(task.id, task.status as TaskStatus);
   };
 
   return (
@@ -392,8 +512,8 @@ const CalendarView: React.FC<CalendarViewProps> = ({
                   onClick={fetchGoogleEvents}
                   disabled={loadingGoogleEvents}
                   className={`px-3 py-2 text-sm rounded-lg transition-colors flex items-center space-x-1 ${loadingGoogleEvents
-                      ? 'bg-gray-100 text-gray-400 cursor-not-allowed'
-                      : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                    ? 'bg-gray-100 text-gray-400 cursor-not-allowed'
+                    : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
                     }`}
                 >
                   <RefreshCw className={`h-4 w-4 ${loadingGoogleEvents ? 'animate-spin' : ''}`} />
@@ -412,8 +532,8 @@ const CalendarView: React.FC<CalendarViewProps> = ({
                   onClick={handleGoogleSignIn}
                   disabled={!googleAuthReady}
                   className={`px-4 py-2 text-sm rounded-lg transition-colors font-medium ${googleAuthReady
-                      ? 'bg-blue-50 text-blue-700 hover:bg-blue-100'
-                      : 'bg-gray-100 text-gray-400 cursor-not-allowed'
+                    ? 'bg-blue-50 text-blue-700 hover:bg-blue-100'
+                    : 'bg-gray-100 text-gray-400 cursor-not-allowed'
                     }`}
                 >
                   Connect Google Calendar
@@ -597,8 +717,8 @@ const CalendarView: React.FC<CalendarViewProps> = ({
                     <div
                       key={task.id}
                       className={`p-4 border rounded-lg hover:border-blue-300 transition-colors duration-200 ${task.type === 'google-event'
-                          ? 'border-purple-200 bg-purple-50'
-                          : 'border-gray-200 bg-white'
+                        ? 'border-purple-200 bg-purple-50'
+                        : 'border-gray-200 bg-white'
                         }`}
                     >
                       <div className="flex justify-between items-start mb-3">
